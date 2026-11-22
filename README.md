@@ -48,7 +48,8 @@ It is recommended for the user to check and customize the launcher settings when
 <img width="1424" height="756" alt="image" src="https://github.com/user-attachments/assets/0cf54fb4-72ac-459c-a354-3858b0a79a7c" />
 
 ### Dark Mode
-<img width="1424" height="755" alt="image" src="https://github.com/user-attachments/assets/40802320-fc23-4f96-8e91-8d634637d22e" />
+<img width="1424" height="756" alt="prevwev" src="https://github.com/user-attachments/assets/90c24ecd-047b-4af1-a6be-13f23793f85b" />
+
 
 
 <!--
