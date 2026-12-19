@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://yoriichi111012.github.io/Yorii-Launcher.app/">Website</a> ·
   <a href="https://yoriichi111012.github.io/Yorii-Launcher.app/#/docs">Documentation</a> ·
-  <a href="https://discord.com/invite/jnwBMCPsd">Discord</a>
+  <a href="https://discord.gg/sBx6KrCCCJ">Discord</a>
 </p>
 
 <div align="center">
