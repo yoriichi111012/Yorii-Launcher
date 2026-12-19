@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -14,6 +15,38 @@ namespace Yorii_Launcher.Helpers
 {
     public static class ModHelper
     {
+        // sha1 cache keyed by path; invalidated when size or mtime changes
+        // so repeated folder scans (watcher-triggered reloads) stay cheap
+        private static readonly Dictionary<string, (long Length, DateTime LastWriteUtc, string Sha1)> sha1Cache = [];
+        private static readonly object sha1CacheLock = new();
+
+        public static async Task<string> ComputeSha1Async(string file)
+        {
+            var info = new FileInfo(file);
+
+            lock (sha1CacheLock)
+            {
+                if (sha1Cache.TryGetValue(file, out var cached) &&
+                    cached.Length == info.Length &&
+                    cached.LastWriteUtc == info.LastWriteTimeUtc)
+                    return cached.Sha1;
+            }
+
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+            await using var stream = File.OpenRead(file);
+            var buffer = new byte[81920];
+            int read;
+            while ((read = await stream.ReadAsync(buffer)) > 0)
+                hasher.AppendData(buffer, 0, read);
+
+            var sha1 = Convert.ToHexString(hasher.GetCurrentHash()).ToLowerInvariant();
+
+            lock (sha1CacheLock)
+                sha1Cache[file] = (info.Length, info.LastWriteTimeUtc, sha1);
+
+            return sha1;
+        }
+
         public static async Task<List<ModItem>> GetInstalledMods(string minecraftPath)
         {
             var mods = new List<ModItem>();
@@ -26,6 +59,16 @@ namespace Yorii_Launcher.Helpers
             var files = Directory.GetFiles(modsFolder)
                 .Where(f => f.EndsWith(".jar") || f.EndsWith(".jar.disabled"))
                 .ToArray();
+
+            lock (sha1CacheLock)
+            {
+                var stale = sha1Cache.Keys
+                    .Where(k => string.Equals(Path.GetDirectoryName(k), modsFolder, StringComparison.OrdinalIgnoreCase) && !files.Contains(k))
+                    .ToList();
+
+                foreach (var key in stale)
+                    sha1Cache.Remove(key);
+            }
 
             foreach (var file in files)
             {
@@ -52,6 +95,14 @@ namespace Yorii_Launcher.Helpers
 
                 ModId = ""
             };
+
+            try
+            {
+                mod.Sha1 = await ComputeSha1Async(file);
+            }
+            catch
+            {
+            }
 
             try
             {

@@ -33,6 +33,9 @@ namespace Yorii_Launcher.Pages
         private FileSystemWatcher? modsWatcher;
         private bool isLoadingMods;
         private bool ignoreWatcherChanges;
+        private bool isCheckingUpdates;
+        private bool isUpdatingMods;
+        private string? checkedSignature;
 
         public InstalledModsPage()
         {
@@ -125,7 +128,11 @@ namespace Yorii_Launcher.Pages
             _ = Task.Delay(350, token).ContinueWith(async _ =>
             {
                 if (token.IsCancellationRequested) return;
-                DispatcherQueue.TryEnqueue(async () => await LoadMods());
+                DispatcherQueue.TryEnqueue(async () =>
+                {
+                    await LoadMods();
+                    _ = CheckForUpdatesAsync();
+                });
             }, token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         }
 
@@ -223,6 +230,112 @@ namespace Yorii_Launcher.Pages
             await Task.Delay(500);
 
             ignoreWatcherChanges = false;
+        }
+
+        private async Task CheckForUpdatesAsync(bool force = false)
+        {
+            if (isCheckingUpdates || mods.Count == 0)
+                return;
+
+            var signature = string.Join(",", mods.Select(m => m.Sha1 ?? m.FilePath).OrderBy(s => s, StringComparer.Ordinal));
+            if (!force && signature == checkedSignature)
+                return;
+
+            isCheckingUpdates = true;
+            UpdateModsButton.IsEnabled = false;
+
+            try
+            {
+                await ModrinthHelper.CheckForModUpdatesAsync(mods.ToList());
+                checkedSignature = signature;
+                ModsErrorText.Visibility = Visibility.Collapsed;
+
+                var count = mods.Count(m => m.HasUpdate);
+                ToolTipService.SetToolTip(UpdateModsButton,
+                    count > 0 ? $"{count} mod update(s) available — click to update all" : "Check for mod updates");
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Mod update check failed: {ex.Message}");
+                if (force)
+                    ModsErrorText.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                isCheckingUpdates = false;
+                UpdateModsButton.IsEnabled = true;
+            }
+        }
+
+        private async Task UpdateSingleModAsync(ModItem mod)
+        {
+            if (isUpdatingMods)
+                return;
+
+            isUpdatingMods = true;
+
+            try
+            {
+                var updated = await ModrinthHelper.UpdateInstalledModAsync(mod);
+                if (!updated)
+                {
+                    NotificationHelper.Show("Mod update failed", $"'{mod.Name}' could not be updated.");
+                    return;
+                }
+
+                Mods.Remove(mod);
+                mods.Remove(mod);
+                await LoadMods();
+                await CheckForUpdatesAsync();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Mod update failed ({mod.Name}): {ex.Message}");
+                NotificationHelper.Show("Mod update failed", $"'{mod.Name}' could not be updated.");
+            }
+            finally
+            {
+                isUpdatingMods = false;
+            }
+        }
+
+        private async void UpdateMods_Click(object sender, RoutedEventArgs e)
+        {
+            if (isCheckingUpdates)
+                return;
+
+            var outdated = mods.Where(m => m.HasUpdate).ToList();
+            if (outdated.Count == 0)
+            {
+                await CheckForUpdatesAsync(force: true);
+                return;
+            }
+
+            foreach (var mod in outdated)
+                await UpdateSingleModAsync(mod);
+        }
+
+        private async void UpdateMod_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not MenuFlyoutItem item)
+                return;
+
+            if (item.DataContext is not ModItem mod)
+                return;
+
+            if (!mod.HasUpdate)
+                await CheckForUpdatesAsync(force: true);
+
+            if (!mod.HasUpdate)
+            {
+                NotificationHelper.Show("No update available", $"'{mod.Name}' is up to date or is not available on Modrinth.");
+                return;
+            }
+
+            await UpdateSingleModAsync(mod);
         }
 
         private void OpenFile_Click(object sender, RoutedEventArgs e)
@@ -426,18 +539,40 @@ namespace Yorii_Launcher.Pages
                     }
                 }
 
-                // add new
+                // add new, or refresh the displayed instance in place so the
+                // ui list and the mods list share one object per file
                 for (int i = 0; i < loadedMods.Count; i++)
                 {
                     var mod = loadedMods[i];
 
-                    bool exists =
-                        Mods.Any(m =>
-                            m.FilePath == mod.FilePath);
+                    var existing = Mods.FirstOrDefault(m =>
+                        m.FilePath == mod.FilePath);
 
-                    if (!exists)
+                    if (existing == null)
                     {
                         Mods.Insert(i, mod);
+                    }
+                    else
+                    {
+                        var contentChanged = existing.Sha1 != mod.Sha1;
+
+                        existing.Name = mod.Name;
+                        existing.Version = mod.Version;
+                        existing.Sha1 = mod.Sha1;
+                        existing.ModId = mod.ModId;
+                        existing.Icon = mod.Icon;
+                        existing.IsEnabled = mod.IsEnabled;
+
+                        if (contentChanged)
+                        {
+                            existing.ProjectId = null;
+                            existing.VersionId = null;
+                            existing.LatestVersion = null;
+                            existing.HasUpdate = false;
+                            existing.LatestVersionId = null;
+                        }
+
+                        loadedMods[i] = existing;
                     }
                 }
             }
@@ -455,6 +590,7 @@ namespace Yorii_Launcher.Pages
             Logger.Info("Navigated to InstalledModsPage");
             StartModsWatcher();
             await LoadMods(); // always refresh when page is shown
+            _ = CheckForUpdatesAsync();
         }
     }
 }

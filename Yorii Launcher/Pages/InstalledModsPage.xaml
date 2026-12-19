@@ -32,13 +32,14 @@
                     Text="Installed Mods" />
                 <Grid
                     Grid.Row="1"
-                    MaxWidth="592"
+                    MaxWidth="652"
                     Margin="0,8,0,8"
                     HorizontalAlignment="Center"
                     ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="480" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
 
                     <TextBox
@@ -55,6 +56,17 @@
                         <controls:SegmentedItem AutomationProperties.Name="List view" Icon="{ui:FontIcon Glyph=&#xE8FD;}" />
                         <controls:SegmentedItem AutomationProperties.Name="Grid view" Icon="{ui:FontIcon Glyph=&#xE8A9;}" />
                     </controls:Segmented>
+
+                    <Button
+                        x:Name="UpdateModsButton"
+                        Grid.Column="2"
+                        Height="32"
+                        BorderThickness="0"
+                        Click="UpdateMods_Click"
+                        Style="{ThemeResource AccentButtonStyle}"
+                        ToolTipService.ToolTip="Check for mod updates">
+                        <FontIcon FontSize="14" Glyph="&#xE895;" />
+                    </Button>
                 </Grid>
                 <TextBlock
                     x:Name="ModsErrorText"
@@ -99,6 +111,8 @@
 
                                             <MenuFlyoutItem Click="OpenModrinth_Click" Text="Open Modrinth Page" />
 
+                                            <MenuFlyoutItem Click="UpdateMod_Click" Text="Update Mod" />
+
                                             <MenuFlyoutSeparator />
 
                                             <MenuFlyoutItem
@@ -140,6 +154,11 @@
                                                     FontSize="12"
                                                     Opacity="0.7"
                                                     Text="{x:Bind Version}" />
+                                                <TextBlock
+                                                    FontSize="12"
+                                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                    Text="{x:Bind UpdateBadge, Mode=OneWay}"
+                                                    Visibility="{x:Bind UpdateBadgeVisibility, Mode=OneWay}" />
                                             </StackPanel>
                                         </StackPanel>
 
@@ -188,6 +207,8 @@
                                         <MenuFlyout>
                                             <MenuFlyoutItem Click="OpenFile_Click" Text="Reveal in Explorer" />
                                             <MenuFlyoutItem Click="OpenModrinth_Click" Text="Open Modrinth Page" />
+
+                                            <MenuFlyoutItem Click="UpdateMod_Click" Text="Update Mod" />
                                             <MenuFlyoutSeparator />
                                             <MenuFlyoutItem
                                                 Click="DeleteMod_Click"
@@ -223,6 +244,11 @@
                                                     FontSize="12"
                                                     Opacity="0.7"
                                                     Text="{x:Bind Version}" />
+                                                <TextBlock
+                                                    FontSize="12"
+                                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                    Text="{x:Bind UpdateBadge, Mode=OneWay}"
+                                                    Visibility="{x:Bind UpdateBadgeVisibility, Mode=OneWay}" />
                                             </StackPanel>
                                         </StackPanel>
                                         <ToggleSwitch

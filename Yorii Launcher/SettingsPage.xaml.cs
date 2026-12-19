@@ -50,6 +50,7 @@ namespace Yorii_Launcher
             LoadServerListSetting();
             LoadWorldListSetting();
             LoadHomeReleaseNotesSetting();
+            LoadLaunchArgumentsSetting();
             LoadUpdateVersion();
             ShowCachedUpdateIfAvailable();
             LoadAccentColor();
@@ -350,6 +351,86 @@ namespace Yorii_Launcher
             if (isInitializing) return;
             SettingsManager.Current.ShowConsole = showConsoleToggle.IsOn;
             SettingsManager.SaveSettings();
+        }
+
+        private void LoadLaunchArgumentsSetting()
+        {
+            launchArgumentsToggle.IsOn = SettingsManager.Current.LaunchArgumentsEnabled;
+            SelectLaunchArgumentsPreset(SettingsManager.Current.LaunchArgumentsPreset);
+        }
+
+        private void SelectLaunchArgumentsPreset(string preset)
+        {
+            foreach (ComboBoxItem item in launchArgumentsPreset.Items.OfType<ComboBoxItem>())
+            {
+                if (item.Tag?.ToString() == preset)
+                {
+                    launchArgumentsPreset.SelectedItem = item;
+                    return;
+                }
+            }
+            launchArgumentsPreset.SelectedIndex = 0;
+        }
+
+        private void LaunchArgumentsToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (isInitializing) return;
+            SettingsManager.Current.LaunchArgumentsEnabled = launchArgumentsToggle.IsOn;
+            SettingsManager.SaveSettings();
+        }
+
+        private async void LaunchArgumentsPreset_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (isInitializing) return;
+            if (launchArgumentsPreset.SelectedItem is not ComboBoxItem item) return;
+
+            if (item.Tag?.ToString() == "Custom")
+            {
+                var custom = await ShowCustomLaunchArgumentsDialogAsync();
+                if (custom != null)
+                {
+                    SettingsManager.Current.CustomLaunchArguments = custom;
+                    SettingsManager.Current.LaunchArgumentsPreset = "Custom";
+                    SettingsManager.SaveSettings();
+                }
+                else
+                {
+                    SelectLaunchArgumentsPreset(SettingsManager.Current.LaunchArgumentsPreset);
+                }
+                return;
+            }
+
+            SettingsManager.Current.LaunchArgumentsPreset = item.Tag?.ToString() ?? "Preset1";
+            SettingsManager.SaveSettings();
+        }
+
+        private async Task<string?> ShowCustomLaunchArgumentsDialogAsync()
+        {
+            var textBox = new TextBox
+            {
+                Header = "Launch arguments",
+                Text = SettingsManager.Current.CustomLaunchArguments,
+                PlaceholderText = "-XX:+UseG1GC",
+                AcceptsReturn = false
+            };
+
+            var dialog = new ContentDialog
+            {
+                Title = "Custom launch arguments",
+                Content = textBox,
+                PrimaryButtonText = "Save",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Primary,
+                Background = DialogHelper.GetAcrylicBrush(),
+                XamlRoot = XamlRoot,
+                RequestedTheme = ThemeHelper.GetCurrentTheme()
+            };
+            DialogHelper.Apply(dialog);
+
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+                return null;
+
+            return textBox.Text.Trim();
         }
 
         private async void InstancesToggleSwitch_Toggled(object sender, RoutedEventArgs e)
@@ -849,6 +930,7 @@ namespace Yorii_Launcher
                     LoadServerListSetting();
                     LoadWorldListSetting();
                     LoadHomeReleaseNotesSetting();
+                    LoadLaunchArgumentsSetting();
                     LoadExperimentalResourcePackSetting();
                     LoadAccentColor();
                     isInitializing = false;

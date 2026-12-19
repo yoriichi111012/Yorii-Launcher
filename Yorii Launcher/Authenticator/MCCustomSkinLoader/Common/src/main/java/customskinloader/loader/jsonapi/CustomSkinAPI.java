@@ -15,6 +15,27 @@ import org.apache.commons.lang3.StringUtils;
 
 public class CustomSkinAPI implements JsonAPILoader.IJsonAPI {
 
+    public static class YoriiSkins extends JsonAPILoader.DefaultProfile {
+        public YoriiSkins(JsonAPILoader loader) {
+            super(loader);
+        }
+
+        @Override
+        public String getName() {
+            return "YoriiSkins";
+        }
+
+        @Override
+        public int getPriority() {
+            return 75;
+        }
+
+        @Override
+        public String getRoot() {
+            return "https://yorii-worker.yoriiskin.workers.dev/csl/";
+        }
+    }
+
     public static class LittleSkin extends JsonAPILoader.DefaultProfile {
         public LittleSkin(JsonAPILoader loader) {
             super(loader);
@@ -70,7 +91,7 @@ public class CustomSkinAPI implements JsonAPILoader.IJsonAPI {
 
     @Override
     public List<ICustomSkinLoaderPlugin.IDefaultProfile> getDefaultProfiles(JsonAPILoader loader) {
-        return Lists.newArrayList(new LittleSkin(loader), new BlessingSkin(loader));
+        return Lists.newArrayList(new YoriiSkins(loader), new LittleSkin(loader), new BlessingSkin(loader));
     }
 
     @Override

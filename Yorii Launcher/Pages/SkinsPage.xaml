@@ -34,7 +34,7 @@
             <TextBlock
                 Margin="0,4,0,0"
                 Opacity="0.72"
-                Text="Upload 64x64 PNG skins and 64x32 PNG capes for your profiles. Public profiles (1 max) need no GitHub but are temporary and will get deleted after 15 days if the launcher is not opened. Private profiles (5 max) are tied to your account and kept forever."
+                Text="Upload 64x64 PNG skins and 64x32 PNG capes for your profiles. Public profiles (1 max) need no GitHub but are temporary and will get deleted after 120 days if the launcher is not opened. Private profiles (5 max) are tied to your account and kept forever."
                 TextWrapping="Wrap" />
         </StackPanel>
 

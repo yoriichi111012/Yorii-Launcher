@@ -15,7 +15,7 @@ namespace Yorii_Launcher.Models
         public bool IsManagePlayers { get; init; }
 
         public string DisplayName =>
-            IsAddNew ? "Add player" : IsManagePlayers ? "Manage players" : Account?.Username ?? "";
+            IsAddNew ? "Add player/profile" : IsManagePlayers ? "Manage players" : Account?.Username ?? "";
 
         // segoe mdl2: e710 = add (+), e70f = edit (pencil)
         public string IconGlyph => IsAddNew ? "\uE710" : IsManagePlayers ? "\uE70F" : "";

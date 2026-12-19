@@ -40,8 +40,7 @@
             VerticalAlignment="Top"
             BackRequested="titleBar_BackRequested"
             IsBackButtonVisible="True"
-            IsPaneToggleButtonVisible="False"
-            Subtitle="Preview">
+            IsPaneToggleButtonVisible="False">
 
             <TitleBar.IconSource>
                 <ImageIconSource ImageSource="/Assets/Tiles/GalleryIcon.ico" />

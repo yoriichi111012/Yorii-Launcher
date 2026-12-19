@@ -32,7 +32,30 @@ public const string IndexRepoOwner = "yorii-accounts";
 
         // public profiles are disposable: the worker deletes entries unseen
         // for longer than this (PUBLIC_TTL_MS in the worker). keep in sync
-        public const int PublicProfileTtlDays = 15;
+        public const int PublicProfileTtlDays = 120;
+
+        // the worker only rewrites the index for a heartbeat once per 7 days,
+        // so sending one more often is a wasted round trip
+        private const int PublicHeartbeatMinIntervalDays = 7;
+
+        // skip the background index refetch when we already have fresh data
+        private static DateTime _lastIndexFetchAt = DateTime.MinValue;
+        private static readonly TimeSpan IndexFreshness = TimeSpan.FromSeconds(30);
+
+        public static bool IndexIsFresh =>
+            DateTime.UtcNow - _lastIndexFetchAt < IndexFreshness;
+
+        // true when the local snapshot still shows a public profile claimed on
+        // this device. used as the offline fallback for the one-public-profile
+        // rule when the authoritative refresh cannot run
+        public static bool HasClaimedPublicProfile =>
+            _profilesCache?.Any(p => p.Kind == "public" &&
+                SettingsManager.Current.ClaimTokens.ContainsKey(p.Username)) == true;
+
+        // heartbeats are a lease refresh, not a page-view ping: once a day per
+        // app run is plenty for a 120-day TTL
+        private static DateTime _lastHeartbeatAt = DateTime.MinValue;
+        private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromHours(24);
 
         private static readonly HttpClient http = new();
 
@@ -126,29 +149,65 @@ public const string IndexRepoOwner = "yorii-accounts";
 
         public static async Task AuthenticateWithGitHub()
         {
+            // a previous attempt may have left its listener bound (closed
+            // browser without finishing) - abort it so the port is released
+            CancelLogin();
+
             string state = Guid.NewGuid().ToString("N");
             string url = GetOAuthUrl(state);
-            _authTcs = new TaskCompletionSource<string>();
+            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _authTcs = tcs;
 
-            _listener = new HttpListener();
-            _listener.Prefixes.Add($"http://localhost:{CallbackPort}/");
-            _listener.Start();
+            var listener = new HttpListener();
+            _listener = listener;
+            try
+            {
+                listener.Prefixes.Add($"http://localhost:{CallbackPort}/");
+                try
+                {
+                    listener.Start();
+                }
+                catch (Exception ex)
+                {
+                    throw new Exception($"Couldn't start the GitHub sign-in callback on localhost:{CallbackPort}. Another app may be using that port. {ex.Message}");
+                }
 
-            _ = Task.Run(() => HandleCallbackAsync(_authTcs));
+                _ = Task.Run(() => HandleCallbackAsync(listener, tcs, state));
 
-            OpenBrowser(url);
+                bool opened;
+                try
+                {
+                    opened = await Windows.System.Launcher.LaunchUriAsync(new Uri(url));
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn($"Couldn't launch the sign-in browser: {ex.Message}");
+                    opened = false;
+                }
+                if (!opened)
+                    throw new Exception("Couldn't open your browser. Open this link to sign in: " + url);
 
-            string code = await _authTcs.Task;
-            StopListener();
+                // don't hold the listener/port forever when the user closes the
+                // browser without finishing
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+                using var registration = timeout.Token.Register(() => tcs.TrySetResult(""));
+                string code = await tcs.Task;
+                if (string.IsNullOrEmpty(code))
+                    throw new Exception("Authorization failed or timed out. Try again.");
 
-            if (string.IsNullOrEmpty(code))
-                throw new Exception("Authorization failed or cancelled.");
+                var (token, username) = await ExchangeCodeForToken(code);
+                if (string.IsNullOrEmpty(username))
+                    throw new Exception("Signed in, but GitHub did not return a username. Try again.");
 
-            var (token, username) = await ExchangeCodeForToken(code);
-
-            SettingsManager.Current.GitHubToken = token;
-            SettingsManager.Current.GitHubUsername = username;
-            SettingsManager.SaveSettings();
+                SettingsManager.Current.GitHubToken = token;
+                SettingsManager.Current.GitHubUsername = username;
+                SettingsManager.SaveSettings();
+            }
+            finally
+            {
+                StopListener(listener);
+                if (ReferenceEquals(_authTcs, tcs)) _authTcs = null;
+            }
         }
 
         public static void Logout()
@@ -158,28 +217,34 @@ public const string IndexRepoOwner = "yorii-accounts";
             SettingsManager.SaveSettings();
         }
 
-        private static async Task HandleCallbackAsync(TaskCompletionSource<string> tcs)
+        private static async Task HandleCallbackAsync(
+            HttpListener listener, TaskCompletionSource<string> tcs, string expectedState)
         {
             try
             {
-                var context = await _listener!.GetContextAsync();
+                var context = await listener.GetContextAsync();
                 var request = context.Request;
                 var code = request.QueryString["code"];
+                var state = request.QueryString["state"];
                 var error = request.QueryString["error"];
 
+                // the state is the CSRF guard: only accept a callback we started
+                bool valid = !string.IsNullOrEmpty(code) &&
+                    string.Equals(state, expectedState, StringComparison.Ordinal);
+
                 string responseHtml;
-                if (!string.IsNullOrEmpty(code))
+                if (valid)
                 {
                     // window.close() only works on script-opened windows; the
                     // window.open('', '_self') trick re-opens the current tab
                     // via script so the close is allowed in chrome/edge, with
                     // a meta-refresh to about:blank as a fallback
                     responseHtml = "<html><head><title>Yorii Launcher</title><meta http-equiv='refresh' content='2;url=about:blank'></head><body style='font-family:sans-serif;text-align:center;padding:40px'><h1>Success!</h1><p>You can close this window.</p><script>window.open('', '_self', '');window.close();</script></body></html>";
-                    tcs.TrySetResult(code);
+                    tcs.TrySetResult(code!);
                 }
                 else
                 {
-                    responseHtml = $"<html><body style='font-family:sans-serif;text-align:center;padding:40px'><h1>Error</h1><p>{error}</p></body></html>";
+                    responseHtml = $"<html><body style='font-family:sans-serif;text-align:center;padding:40px'><h1>Error</h1><p>{error ?? "Invalid sign-in response"}</p></body></html>";
                     tcs.TrySetResult("");
                 }
 
@@ -194,15 +259,12 @@ public const string IndexRepoOwner = "yorii-accounts";
             }
         }
 
-        private static void StopListener()
+        private static void StopListener(HttpListener? listener)
         {
-            try
-            {
-                _listener?.Stop();
-                _listener?.Close();
+            try { listener?.Stop(); } catch { }
+            try { listener?.Close(); } catch { }
+            if (listener is not null && ReferenceEquals(_listener, listener))
                 _listener = null;
-            }
-            catch { }
         }
 
         // called while the launcher is closing: aborts a login that is still
@@ -210,7 +272,9 @@ public const string IndexRepoOwner = "yorii-accounts";
         // pending continuation don't outlive the xaml dispatcher
         public static void CancelLogin()
         {
-            StopListener();
+            var listener = _listener;
+            _listener = null;
+            StopListener(listener);
             try
             {
                 _authTcs?.TrySetResult("");
@@ -222,10 +286,9 @@ public const string IndexRepoOwner = "yorii-accounts";
         // in the launcher binary
         private static async Task<(string token, string login)> ExchangeCodeForToken(string code)
         {
-            using var web = new HttpClient();
             var content = new StringContent(JsonSerializer.Serialize(
                 new OAuthCodeRequest(code), LauncherJsonContext.Default.OAuthCodeRequest), Encoding.UTF8, new MediaTypeHeaderValue("application/json"));
-            var resp = await web.PostAsync($"{WorkerBaseUrl}/api/oauth/token", content);
+            var resp = await http.PostAsync($"{WorkerBaseUrl}/api/oauth/token", content);
             string json = await resp.Content.ReadAsStringAsync();
             if (!resp.IsSuccessStatusCode)
                 throw new Exception($"Token exchange failed: {(int)resp.StatusCode} {json}");
@@ -259,6 +322,7 @@ public const string IndexRepoOwner = "yorii-accounts";
             CancellationToken cancellationToken = default)
         {
             var profiles = await FetchIndexViaApiAsync(cancellationToken);
+            _lastIndexFetchAt = DateTime.UtcNow;
             return ApplyServerSnapshot(profiles);
         }
 
@@ -269,13 +333,18 @@ public const string IndexRepoOwner = "yorii-accounts";
                 $"https://api.github.com/repos/{IndexRepoOwner}/{IndexRepo}/contents/{IndexFile}");
             req.Headers.Add("Accept", "application/vnd.github.raw");
             req.Headers.UserAgent.Add(new ProductInfoHeaderValue("YoriiLauncher", "1.0"));
-            var resp = await http.SendAsync(req, cancellationToken);
+            // authenticate when we can: unauthenticated github api calls are
+            // capped at 60/hour per IP and a shared/CGNAT address exhausts that
+            if (!string.IsNullOrEmpty(GitHubToken))
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", GitHubToken);
+            using var resp = await http.SendAsync(req, cancellationToken);
             if (!resp.IsSuccessStatusCode)
                 throw new HttpRequestException($"GitHub index fetch failed: {(int)resp.StatusCode}");
-            return ParseProfiles(await resp.Content.ReadAsStringAsync(cancellationToken));
+            return ParseProfiles(await resp.Content.ReadAsStringAsync(cancellationToken))
+                ?? throw new HttpRequestException("GitHub index response was not valid JSON");
         }
 
-        private static List<ProfileEntry> ParseProfiles(string json)
+        private static List<ProfileEntry>? ParseProfiles(string json)
         {
             List<ProfileEntry> profiles = [];
             try
@@ -319,25 +388,35 @@ public const string IndexRepoOwner = "yorii-accounts";
                     }
                 }
             }
-            catch { }
+            catch { return null; }
             return profiles;
         }
 
         // decides upload/delete auth (kind + owner) from the local snapshot when
-        // possible (it's the freshest state we have); falls back to a raw
-        // github fetch only when no snapshot exists yet
+        // possible (it's the freshest state we have); falls back to the github
+        // api, then the raw cdn only when no snapshot exists yet
         private static async Task<List<ProfileEntry>> FetchRawIndexAsync(CancellationToken cancellationToken = default)
         {
             if (_profilesCache is not null)
                 return [.. _profilesCache];
 
+            try
+            {
+                return await FetchIndexViaApiAsync(cancellationToken);
+            }
+            catch
+            {
+                // api unavailable (offline / rate limited): the cdn still serves reads
+            }
+
             var req = new HttpRequestMessage(HttpMethod.Get,
                 $"https://raw.githubusercontent.com/{IndexRepoOwner}/{IndexRepo}/main/{IndexFile}");
             req.Headers.UserAgent.Add(new ProductInfoHeaderValue("YoriiLauncher", "1.0"));
-            var resp = await http.SendAsync(req, cancellationToken);
+            using var resp = await http.SendAsync(req, cancellationToken);
             if (!resp.IsSuccessStatusCode)
                 throw new HttpRequestException($"GitHub index fetch failed: {(int)resp.StatusCode}");
-            return ParseProfiles(await resp.Content.ReadAsStringAsync(cancellationToken));
+            return ParseProfiles(await resp.Content.ReadAsStringAsync(cancellationToken))
+                ?? throw new HttpRequestException("GitHub index response was not valid JSON");
         }
 
         public static async Task AddOrUpdateProfile(string minecraftUsername, byte[] skinData, string kind)
@@ -347,7 +426,6 @@ public const string IndexRepoOwner = "yorii-accounts";
             string base64 = Convert.ToBase64String(skinData);
             var payload = new SkinUploadPayload(minecraftUsername, base64, kind);
 
-            using var web = new HttpClient();
             var req = new HttpRequestMessage(HttpMethod.Post, $"{WorkerBaseUrl}/api/skins");
             if (kind == "private")
             {
@@ -363,21 +441,23 @@ public const string IndexRepoOwner = "yorii-accounts";
             req.Content = new StringContent(JsonSerializer.Serialize(
                 payload, LauncherJsonContext.Default.SkinUploadPayload), Encoding.UTF8, new MediaTypeHeaderValue("application/json"));
 
-            var resp = await web.SendAsync(req);
+            var resp = await http.SendAsync(req);
             string body = await resp.Content.ReadAsStringAsync();
 
             // 412 -> the user hasn't installed the yorii github app yet
             if (resp.StatusCode == HttpStatusCode.PreconditionFailed)
             {
                 string? installUrl = null;
+                string? message = null;
                 try
                 {
                     using var doc = JsonDocument.Parse(body);
                     if (doc.RootElement.TryGetProperty("installUrl", out var u)) installUrl = u.GetString();
+                    if (doc.RootElement.TryGetProperty("error", out var m)) message = m.GetString();
                 }
                 catch { }
                 if (!string.IsNullOrEmpty(installUrl)) OpenBrowser(installUrl);
-                throw new Exception("Install the Yorii GitHub App to manage private profiles (browser opened).");
+                throw new Exception(message ?? "Install the Yorii GitHub App to manage private profiles.");
             }
             // 409 -> per-account private profile limit reached
             if (resp.StatusCode == HttpStatusCode.Conflict)
@@ -429,23 +509,35 @@ public const string IndexRepoOwner = "yorii-accounts";
             // confirmed it), so the ui shows the profile without waiting on
             // any re-fetch; everything after this point must never fail the
             // mutation or leave a stale list behind
+            var previous = _profilesCache?.FirstOrDefault(p => p.Username == minecraftUsername);
             string entryUuid = "";
             string entrySkinUrl = "";
             string entryVersion = "";
+            string entryCapeUrl = "";
+            string entryCapeVersion = "";
             try
             {
                 using var doc = JsonDocument.Parse(body);
                 if (doc.RootElement.TryGetProperty("uuid", out var uuidEl)) entryUuid = uuidEl.GetString() ?? "";
                 if (doc.RootElement.TryGetProperty("skinUrl", out var urlEl)) entrySkinUrl = urlEl.GetString() ?? "";
                 if (doc.RootElement.TryGetProperty("version", out var verEl)) entryVersion = verEl.GetString() ?? "";
+                if (doc.RootElement.TryGetProperty("capeUrl", out var capeEl)) entryCapeUrl = capeEl.GetString() ?? "";
+                if (doc.RootElement.TryGetProperty("capeVersion", out var capeVerEl)) entryCapeVersion = capeVerEl.GetString() ?? "";
             }
             catch { }
+            // a skin update must never drop the cape from the snapshot: the
+            // worker keeps it server-side, but the response is not guaranteed
+            // to carry it until the next index refresh
+            if (string.IsNullOrEmpty(entryCapeUrl)) entryCapeUrl = previous?.CapeUrl ?? "";
+            if (string.IsNullOrEmpty(entryCapeVersion)) entryCapeVersion = previous?.CapeVersion ?? "";
 
             ApplyLocalProfile(new ProfileEntry
             {
                 Username = minecraftUsername,
                 Uuid = entryUuid,
                 SkinUrl = entrySkinUrl,
+                CapeUrl = entryCapeUrl,
+                CapeVersion = entryCapeVersion,
                 Version = entryVersion,
                 Kind = kind,
                 Owner = kind == "private" ? GitHubUsername : "",
@@ -502,7 +594,6 @@ public const string IndexRepoOwner = "yorii-accounts";
             if (entry.Kind == "private" && !IsLoggedIn)
                 throw new Exception("Not logged into GitHub.");
 
-            using var web = new HttpClient();
             var req = new HttpRequestMessage(HttpMethod.Delete, $"{WorkerBaseUrl}/api/skins/{Uri.EscapeDataString(minecraftUsername)}");
             if (entry.Kind == "private")
             {
@@ -515,7 +606,7 @@ public const string IndexRepoOwner = "yorii-accounts";
                 req.Headers.TryAddWithoutValidation("X-Yorii-Claim-Token", storedToken);
             }
 
-            var resp = await web.SendAsync(req);
+            var resp = await http.SendAsync(req);
             string body = await resp.Content.ReadAsStringAsync();
             if (resp.StatusCode == HttpStatusCode.Forbidden)
             {
@@ -573,7 +664,6 @@ public const string IndexRepoOwner = "yorii-accounts";
             string base64 = Convert.ToBase64String(capeData);
             var payload = new CapeUploadPayload(minecraftUsername, base64, kind);
 
-            using var web = new HttpClient();
             var req = new HttpRequestMessage(HttpMethod.Post, $"{WorkerBaseUrl}/api/capes");
             if (kind == "private")
             {
@@ -587,21 +677,23 @@ public const string IndexRepoOwner = "yorii-accounts";
             req.Content = new StringContent(JsonSerializer.Serialize(
                 payload, LauncherJsonContext.Default.CapeUploadPayload), Encoding.UTF8, new MediaTypeHeaderValue("application/json"));
 
-            var resp = await web.SendAsync(req);
+            var resp = await http.SendAsync(req);
             string body = await resp.Content.ReadAsStringAsync();
 
             // 412 -> the user hasn't installed the yorii github app yet
             if (resp.StatusCode == HttpStatusCode.PreconditionFailed)
             {
                 string? installUrl = null;
+                string? message = null;
                 try
                 {
                     using var doc = JsonDocument.Parse(body);
                     if (doc.RootElement.TryGetProperty("installUrl", out var u)) installUrl = u.GetString();
+                    if (doc.RootElement.TryGetProperty("error", out var m)) message = m.GetString();
                 }
                 catch { }
                 if (!string.IsNullOrEmpty(installUrl)) OpenBrowser(installUrl);
-                throw new Exception("Install the Yorii GitHub App to manage private capes (browser opened).");
+                throw new Exception(message ?? "Install the Yorii GitHub App to manage private capes.");
             }
             // 403 -> first-come wins or no skin on the profile yet
             if (resp.StatusCode == HttpStatusCode.Forbidden)
@@ -695,7 +787,6 @@ public const string IndexRepoOwner = "yorii-accounts";
             if (entry.Kind == "private" && !IsLoggedIn)
                 throw new Exception("Not logged into GitHub.");
 
-            using var web = new HttpClient();
             var req = new HttpRequestMessage(HttpMethod.Delete, $"{WorkerBaseUrl}/api/capes/{Uri.EscapeDataString(minecraftUsername)}");
             if (entry.Kind == "private")
             {
@@ -708,7 +799,7 @@ public const string IndexRepoOwner = "yorii-accounts";
                 req.Headers.TryAddWithoutValidation("X-Yorii-Claim-Token", storedToken);
             }
 
-            var resp = await web.SendAsync(req);
+            var resp = await http.SendAsync(req);
             string body = await resp.Content.ReadAsStringAsync();
             if (resp.StatusCode == HttpStatusCode.Forbidden)
             {
@@ -757,37 +848,54 @@ public const string IndexRepoOwner = "yorii-accounts";
 
         // keeps owned public profiles alive: the worker deletes public entries
         // unseen for PublicProfileTtlDays, so visits refresh the lease.
-        // fire-and-forget, best-effort, never throws. a 404 means the profile
-        // already expired (or was deleted) - the dead claim token is dropped
-        // so the row stops pretending to be claimed
+        // fire-and-forget, best-effort, never throws. checks every stored claim
+        // token (not just profiles still in the snapshot) so a profile removed
+        // server-side drops its dead token too. a 404 means the profile already
+        // expired (or was deleted) - the token goes with it
         public static async Task HeartbeatPublicProfilesAsync(CancellationToken cancellationToken = default)
         {
             try
             {
-                var profiles = _profilesCache ?? await GetProfilesAsync(cancellationToken);
-                var owned = profiles
-                    .Where(p => p.Kind == "public" && SettingsManager.Current.ClaimTokens.ContainsKey(p.Username))
+                var claimTokens = SettingsManager.Current.ClaimTokens;
+                if (claimTokens.Count == 0) return;
+
+                var now = DateTime.UtcNow;
+                if (now - _lastHeartbeatAt < HeartbeatInterval) return;
+                _lastHeartbeatAt = now;
+
+                var profiles = _profilesCache ?? [];
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                long beatAfter = (long)PublicHeartbeatMinIntervalDays * 24 * 3600 * 1000;
+                var owned = claimTokens.ToList()
+                    .Where(kv =>
+                    {
+                        var entry = profiles.FirstOrDefault(p => p.Username == kv.Key);
+                        // a cached entry that is fresh or not public needs no
+                        // beat (heartbeat answers 404 for non-public, but skip
+                        // the round trip when we already know)
+                        if (entry is not null && entry.Kind != "public") return false;
+                        return entry is null || entry.LastSeenAt <= 0 || nowMs - entry.LastSeenAt >= beatAfter;
+                    })
                     .ToList();
                 if (owned.Count == 0) return;
 
-                using var web = new HttpClient();
-                await Task.WhenAll(owned.Select(async p =>
+                await Task.WhenAll(owned.Select(async kv =>
                 {
                     try
                     {
-                        var token = SettingsManager.Current.ClaimTokens[p.Username];
                         var req = new HttpRequestMessage(HttpMethod.Post, $"{WorkerBaseUrl}/api/public/heartbeat");
-                        req.Headers.TryAddWithoutValidation("X-Yorii-Claim-Token", token);
+                        req.Headers.TryAddWithoutValidation("X-Yorii-Claim-Token", kv.Value);
                         req.Content = new StringContent(
                             JsonSerializer.Serialize(
-                                new HeartbeatPayload(p.Username), LauncherJsonContext.Default.HeartbeatPayload),
+                                new HeartbeatPayload(kv.Key), LauncherJsonContext.Default.HeartbeatPayload),
                             Encoding.UTF8,
                             new MediaTypeHeaderValue("application/json"));
-                        using var resp = await web.SendAsync(req, cancellationToken);
+                        using var resp = await http.SendAsync(req, cancellationToken);
                         if (resp.StatusCode == HttpStatusCode.NotFound)
                         {
-                            SettingsManager.Current.ClaimTokens.Remove(p.Username);
+                            claimTokens.Remove(kv.Key);
                             SettingsManager.SaveSettings();
+                            Logger.Info($"Dropped dead claim token for '{kv.Key}'");
                         }
                     }
                     catch { }
@@ -2141,7 +2249,10 @@ public const string IndexRepoOwner = "yorii-accounts";
             {
                 Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Failed to open browser: {ex.Message}");
+            }
         }
     }
 

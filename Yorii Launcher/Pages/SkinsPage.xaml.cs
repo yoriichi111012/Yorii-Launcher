@@ -85,28 +85,32 @@ namespace Yorii_Launcher.Pages
             if (generation != loadGeneration || App.IsShuttingDown) return;
             _ = RenderProfilesAsync(profiles, generation, token);
             // every visit refreshes the public-profile lease (worker deletes
-            // public entries unseen for 15 days); expired rows drop their
+            // public entries unseen for 120 days); expired rows drop their
             // dead claim token and disappear on the next render
             _ = HeartbeatAndReloadIfExpiredAsync(generation);
 
             // 2) revalidate against github in the background; re-render only
-            // when the index actually changed (no flicker on every visit)
-            try
+            // when the index actually changed (no flicker on every visit).
+            // skip it when getprofiles already fetched a fresh index a moment ago
+            if (!SkinManager.IndexIsFresh)
             {
-                var fresh = await SkinManager.RefreshProfilesAsync(token);
-                if (generation != loadGeneration || App.IsShuttingDown) return;
-                bool changed = !ProfilesEqual(profiles, fresh);
-                Logger.Info($"LoadProfiles gen={generation} refresh count={fresh.Count} changed={changed}");
-                if (changed)
-                    await RenderProfilesAsync(fresh, generation, token);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch
-            {
-                // offline — the local snapshot stays on screen
-                Logger.Warn($"LoadProfiles gen={generation} refresh failed, keeping snapshot");
+                try
+                {
+                    var fresh = await SkinManager.RefreshProfilesAsync(token);
+                    if (generation != loadGeneration || App.IsShuttingDown) return;
+                    bool changed = !ProfilesEqual(profiles, fresh);
+                    Logger.Info($"LoadProfiles gen={generation} refresh count={fresh.Count} changed={changed}");
+                    if (changed)
+                        await RenderProfilesAsync(fresh, generation, token);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch
+                {
+                    // offline — the local snapshot stays on screen
+                    Logger.Warn($"LoadProfiles gen={generation} refresh failed, keeping snapshot");
+                }
             }
         }
 
@@ -129,7 +133,7 @@ namespace Yorii_Launcher.Pages
         {
             try
             {
-                if (lastSeenAt <= 0) return "Temporary — deleted after 15 days idle";
+                if (lastSeenAt <= 0) return "Temporary — deleted after 120 days idle";
                 long daysIdle = (long)(DateTime.UtcNow - DateTimeOffset.FromUnixTimeMilliseconds(lastSeenAt).UtcDateTime).TotalDays;
                 long daysLeft = SkinManager.PublicProfileTtlDays - daysIdle;
                 if (daysLeft < 0) daysLeft = 0;
@@ -137,7 +141,7 @@ namespace Yorii_Launcher.Pages
             }
             catch
             {
-                return "Temporary — deleted after 15 days idle";
+                return "Temporary — deleted after 120 days idle";
             }
         }
 
@@ -251,7 +255,7 @@ namespace Yorii_Launcher.Pages
                 .ToList();
             var hidden = profiles.Count - visible.Count;
             if (hidden > 0)
-                Logger.Info($"RenderProfiles: {profiles.Count} total, {visible.Count} visible; hidden=[{string.Join(",", profiles.Except(visible).Select(p => $"{p.Username}:{p.Kind}:owner='{p.Owner}'"))}] (login='{SettingsManager.Current.GitHubUsername}')");
+                Logger.Info($"RenderProfiles: {profiles.Count} total, {visible.Count} visible, {hidden} hidden");
             var items = visible.Select(p => new ProfileListItem
             {
                 Username = p.Username,
@@ -393,12 +397,30 @@ namespace Yorii_Launcher.Pages
 
         private async void AddProfileButton_Click(object sender, RoutedEventArgs e)
         {
-            // anonymous users own at most one public profile (tracked by its
-            // claim token); log in to publish private profiles instead
-            if (!SkinManager.IsLoggedIn && SettingsManager.Current.ClaimTokens.Count >= 1)
+            // anonymous users own at most one public profile; log in to publish
+            // private profiles instead. count real index entries, not stored
+            // claim tokens: a token for an expired/deleted profile must not
+            // block adding a new one forever
+            if (!SkinManager.IsLoggedIn)
             {
-                ShowInfo("You already have one public profile. Sign in with GitHub to publish more (up to 5 private profiles).");
-                return;
+                bool hasPublic = false;
+                try
+                {
+                    var profiles = await SkinManager.RefreshProfilesAsync();
+                    hasPublic = profiles.Any(p => p.Kind == "public" &&
+                        SettingsManager.Current.ClaimTokens.ContainsKey(p.Username));
+                }
+                catch
+                {
+                    // offline / rate limited: fall back to the snapshot so the
+                    // rule still holds, then let the worker enforce ownership
+                    hasPublic = SkinManager.HasClaimedPublicProfile;
+                }
+                if (hasPublic)
+                {
+                    ShowInfo("You already have one public profile. Sign in with GitHub to publish more (up to 5 private profiles).");
+                    return;
+                }
             }
             await ShowAddOrUpdateProfileDialogAsync(null);
         }
@@ -669,7 +691,7 @@ namespace Yorii_Launcher.Pages
             {
                 Header = "Private profile (GitHub)",
                 OnContent = "Private — linked to your GitHub account",
-                OffContent = "Public — visible to everyone, no login needed (temporary, deleted after 15 days idle)",
+                OffContent = "Public — visible to everyone, no login needed (temporary, deleted after 120 days idle)",
                 IsOn = SkinManager.IsLoggedIn,
                 IsEnabled = SkinManager.IsLoggedIn,
                 Margin = new Thickness(0, 4, 0, 0)

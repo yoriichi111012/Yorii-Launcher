@@ -1200,6 +1200,19 @@ namespace Yorii_Launcher
                     }
                 }
 
+                if (SettingsManager.Current.LaunchArgumentsEnabled)
+                {
+                    string launchArguments = SettingsManager.Current.LaunchArgumentsPreset switch
+                    {
+                        "Preset2" => "-XX:+UseZGC -XX:+UseCompactObjectHeaders -XX:+AlwaysPreTouch -XX:+DisableExplicitGC -XX:+PerfDisableSharedMem",
+                        "Custom" => SettingsManager.Current.CustomLaunchArguments,
+                        _ => "-XX:+UseG1GC -XX:+UseCompactObjectHeaders -XX:+DisableExplicitGC -XX:MaxGCPauseMillis=50"
+                    };
+
+                    if (!string.IsNullOrWhiteSpace(launchArguments))
+                        jvmArgs.Add(MArgument.FromCommandLine(launchArguments.Trim()));
+                }
+
                 // w server list and world list
                 var selectedServerAddress = SettingsManager.Current.ServerListEnabled
                     ? ServerManager.GetSelectedServerAddress()
@@ -2623,6 +2636,7 @@ namespace Yorii_Launcher
                 catch (Exception ex)
                 {
                     Logger.Warn($"Titlebar login failed: {ex.Message}");
+                    NotificationHelper.Show("GitHub sign-in failed", ex.Message);
                 }
             }
 

@@ -18,6 +18,9 @@ namespace Yorii_Launcher.Helpers
         public string GameResolution { get; set; } = "Default";
         public bool OverrideInGameFullscreen { get; set; } = false;
         public List<string> CustomResolutions { get; set; } = [];
+        public bool LaunchArgumentsEnabled { get; set; } = true;
+        public string LaunchArgumentsPreset { get; set; } = "Preset1";
+        public string CustomLaunchArguments { get; set; } = "";
 
         // version filters
         public bool ShowSnapshots { get; set; } = false;
@@ -80,11 +83,25 @@ namespace Yorii_Launcher.Helpers
             return MinecraftPath;
         }
 
+        // version that will actually launch: the selected instance's version
+        // when instances are enabled, else the global selection. the two are
+        // kept in sync on selection change, but read the launch truth anyway
+        public string GetEffectiveSelectedVersion()
+        {
+            if (InstancesEnabled)
+            {
+                var instanceVersion = InstanceManager.GetSelectedInstanceVersion();
+                if (!string.IsNullOrWhiteSpace(instanceVersion))
+                    return instanceVersion;
+            }
+            return SelectedVersion;
+        }
+
         // strips "fabric ", "forge ", "neoforge " prefix (and any
         // " (loader x)" collision suffix) from version string
         public string GetCleanSelectedVersion()
         {
-            var selected = VersionDisplay.StripLoaderSuffix(SelectedVersion);
+            var selected = VersionDisplay.StripLoaderSuffix(GetEffectiveSelectedVersion());
             if (selected.StartsWith("Fabric "))
                 selected = selected["Fabric ".Length..].Trim();
             else if (selected.StartsWith("Forge "))

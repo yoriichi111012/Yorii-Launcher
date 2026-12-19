@@ -49,6 +49,17 @@ public sealed record SkinProfileSnapshot(
 public sealed record SkinIndexSnapshot(
     [property: JsonPropertyName("players")] Dictionary<string, SkinProfileSnapshot> Players);
 
+public sealed record ModrinthHashListPayload(
+    [property: JsonPropertyName("hashes")] List<string> Hashes,
+    [property: JsonPropertyName("algorithm")] string Algorithm);
+
+public sealed record ModrinthLatestFromHashesPayload(
+    [property: JsonPropertyName("hashes")] List<string> Hashes,
+    [property: JsonPropertyName("algorithm")] string Algorithm,
+    [property: JsonPropertyName("loaders")] List<string> Loaders,
+    [property: JsonPropertyName("game_versions")] List<string> GameVersions,
+    [property: JsonPropertyName("version_types")] List<string> VersionTypes);
+
 public sealed record CslProfilePayload(
     [property: JsonPropertyName("skinUrl")] string SkinUrl,
     [property: JsonPropertyName("model")] string Model = "default",

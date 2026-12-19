@@ -15,9 +15,12 @@ namespace Yorii_Launcher.Helpers
     {
         private const string JarUrl =
             "https://raw.githubusercontent.com/yoriichi111012/Yorii-Launcher/main/Yorii%20Launcher/yoriiSkinsLoader.jar";
+        private const string ManifestUrl =
+            "https://raw.githubusercontent.com/yoriichi111012/Yorii-Launcher/main/Yorii%20Launcher/yoriiSkinsLoader.json";
         private const string ExpectedModId = "yoriskinsloader";
         private const string CacheDirName = "SkinsLoader";
         private const string StateFileName = "state.json";
+        private const string ManifestFileName = "manifest.json";
         private const string JarFileName = "yoriiSkinsLoader.jar";
 
         private static readonly TimeSpan FreshWindow = TimeSpan.FromHours(24);
@@ -30,6 +33,27 @@ namespace Yorii_Launcher.Helpers
 
         private static string CachedJarPath() => Path.Combine(CacheDir, JarFileName);
         private static string StatePath() => Path.Combine(CacheDir, StateFileName);
+        private static string ManifestPath() => Path.Combine(CacheDir, ManifestFileName);
+
+        public static bool IsMinecraftSupported(Version target)
+        {
+            try
+            {
+                var path = ManifestPath();
+                if (!File.Exists(path))
+                    return true;
+                using var doc = JsonDocument.Parse(File.ReadAllText(path));
+                if (!doc.RootElement.TryGetProperty("maxMinecraft", out var maxProp))
+                    return true;
+                if (!Version.TryParse(maxProp.GetString(), out var max))
+                    return true;
+                return target <= max;
+            }
+            catch
+            {
+                return true;
+            }
+        }
 
         // newest jar on disk wins so a bundled update always beats a stale download
         public static string GetSourceJar()
@@ -60,6 +84,8 @@ namespace Yorii_Launcher.Helpers
         {
             if (App.IsShuttingDown)
                 return;
+
+            await RefreshManifestAsync();
 
             var state = ReadState();
             if (state != null && state.CheckedAt + FreshWindow > DateTimeOffset.UtcNow)
@@ -126,6 +152,25 @@ namespace Yorii_Launcher.Helpers
                 InstanceManager.EnsureYoriiSkinsLoaderInstalled();
             else
                 queue.TryEnqueue(InstanceManager.EnsureYoriiSkinsLoaderInstalled);
+        }
+
+        private static async Task RefreshManifestAsync()
+        {
+            try
+            {
+                using var response = await HttpService.Client.GetAsync(ManifestUrl);
+                if (!response.IsSuccessStatusCode)
+                    return;
+                var json = await response.Content.ReadAsStringAsync();
+                using var doc = JsonDocument.Parse(json);
+                if (!doc.RootElement.TryGetProperty("maxMinecraft", out _))
+                    return;
+                Directory.CreateDirectory(CacheDir);
+                await File.WriteAllTextAsync(ManifestPath(), json);
+            }
+            catch
+            {
+            }
         }
 
         private static bool IsYoriiSkinsLoaderJar(byte[] bytes)

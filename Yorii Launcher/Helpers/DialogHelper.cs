@@ -1,6 +1,8 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using System;
+using System.Threading.Tasks;
 
 namespace Yorii_Launcher.Helpers
 {
@@ -31,6 +33,24 @@ namespace Yorii_Launcher.Helpers
                 : "CustomAcrylicBrush";
 
             return (Brush)Application.Current.Resources[key];
+        }
+
+        public static async Task<bool> ConfirmInstallAnywayAsync(XamlRoot xamlRoot, string title, string reason)
+        {
+            var dialog = new ContentDialog
+            {
+                Title = $"\"{title}\" may not work",
+                Content = reason + "\n\nInstalling anyway may cause the game to crash or behave unexpectedly.",
+                PrimaryButtonText = "Install anyway",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                Background = GetAcrylicBrush(),
+                RequestedTheme = ThemeHelper.GetCurrentTheme(),
+                XamlRoot = xamlRoot
+            };
+            Apply(dialog);
+
+            return await dialog.ShowAsync() == ContentDialogResult.Primary;
         }
     }
 }

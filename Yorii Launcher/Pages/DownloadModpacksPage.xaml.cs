@@ -96,7 +96,13 @@ namespace Yorii_Launcher.Pages
                     return;
                 }
 
-                await ModrinthHelper.InstallLatestProjectAsync(ModrinthProjectKind.Modpack, modpack.Slug, modpack.Title, modpack.Icon);
+                var outcome = await ModrinthHelper.InstallLatestProjectAsync(ModrinthProjectKind.Modpack, modpack.Slug, modpack.Title, modpack.Icon);
+                if (outcome == InstallOutcome.NoCompatibleVersion)
+                {
+                    var reason = await ModrinthHelper.DescribeIncompatibilityAsync(ModrinthProjectKind.Modpack, modpack.Slug, modpack.Title);
+                    if (await DialogHelper.ConfirmInstallAnywayAsync(XamlRoot, modpack.Title, reason))
+                        await ModrinthHelper.InstallLatestProjectAnyVersionAsync(ModrinthProjectKind.Modpack, modpack.Slug, modpack.Title, modpack.Icon);
+                }
             }
             catch (OperationCanceledException)
             {

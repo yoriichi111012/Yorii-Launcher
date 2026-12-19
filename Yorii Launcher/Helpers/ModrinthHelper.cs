@@ -8,7 +8,9 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,6 +24,13 @@ namespace Yorii_Launcher.Helpers
         Mod,
         ResourcePack,
         Modpack
+    }
+
+    public enum InstallOutcome
+    {
+        Installed,
+        NoCompatibleVersion,
+        Failed
     }
 
     public static class ModrinthHelper
@@ -81,7 +90,7 @@ namespace Yorii_Launcher.Helpers
         // vanilla/snapshot versions have no loader so fall back to fabric
         private static string GetActiveModLoader()
         {
-            var selected = SettingsManager.Current.SelectedVersion;
+            var selected = SettingsManager.Current.GetEffectiveSelectedVersion();
             if (selected.StartsWith("NeoForge ", StringComparison.Ordinal))
                 return "neoforge";
             if (selected.StartsWith("Forge ", StringComparison.Ordinal))
@@ -201,40 +210,61 @@ namespace Yorii_Launcher.Helpers
             return false;
         }
 
-        public static Task InstallLatestProjectAsync(ModrinthProjectKind kind, string slug, string? displayName = null, ImageSource? icon = null)
+        public static Task<InstallOutcome> InstallLatestProjectAsync(ModrinthProjectKind kind, string slug, string? displayName = null, ImageSource? icon = null)
         {
-            return InstallLatestProjectAsync(kind, slug, [], displayName, icon);
+            return InstallLatestProjectAsync(kind, slug, [], displayName, icon, anyVersion: false);
         }
 
-        private static async Task InstallLatestProjectAsync(ModrinthProjectKind kind, string slug, HashSet<string> installed, string? displayName = null, ImageSource? icon = null)
+        public static Task<InstallOutcome> InstallLatestProjectAnyVersionAsync(ModrinthProjectKind kind, string slug, string? displayName = null, ImageSource? icon = null)
+        {
+            return InstallLatestProjectAsync(kind, slug, [], displayName, icon, anyVersion: true);
+        }
+
+        private static async Task<InstallOutcome> InstallLatestProjectAsync(ModrinthProjectKind kind, string slug, HashSet<string> installed, string? displayName = null, ImageSource? icon = null, bool anyVersion = false)
         {
             var key = $"{kind}:{slug}";
             if (!installed.Add(key))
-                return;
+                return InstallOutcome.Installed;
 
-            var url = BuildVersionsUrl(kind, slug);
+            var url = anyVersion
+                ? $"https://api.modrinth.com/v2/project/{slug}/version"
+                : BuildVersionsUrl(kind, slug);
             var json = await GetCachedStringAsync(url);
             using var doc = JsonDocument.Parse(json);
 
             var versions = doc.RootElement;
             if (versions.GetArrayLength() == 0)
-                return;
+                return InstallOutcome.NoCompatibleVersion;
 
             JsonElement? selectedVersion = null;
-            foreach (var version in versions.EnumerateArray())
+            if (!anyVersion)
             {
-                if (IsVersionCompatible(kind, version) && TrySelectFile(kind, version, out _))
+                foreach (var version in versions.EnumerateArray())
                 {
-                    selectedVersion = version;
-                    break;
+                    if (IsVersionCompatible(kind, version) && TrySelectFile(kind, version, out _))
+                    {
+                        selectedVersion = version;
+                        break;
+                    }
+                }
+
+                // fallback: if no version matches the current mc version, grab the
+                // latest one that has files (resource packs often work fine across versions)
+                if (selectedVersion == null &&
+                    kind == ModrinthProjectKind.ResourcePack &&
+                    SettingsManager.Current.ExperimentalResourcePackAnyVersion)
+                {
+                    foreach (var version in versions.EnumerateArray())
+                    {
+                        if (TrySelectFile(kind, version, out _))
+                        {
+                            selectedVersion = version;
+                            break;
+                        }
+                    }
                 }
             }
-
-            // fallback: if no version matches the current mc version, grab the
-            // latest one that has files (resource packs often work fine across versions)
-            if (selectedVersion == null &&
-                kind == ModrinthProjectKind.ResourcePack &&
-                SettingsManager.Current.ExperimentalResourcePackAnyVersion)
+            else
             {
                 foreach (var version in versions.EnumerateArray())
                 {
@@ -247,12 +277,13 @@ namespace Yorii_Launcher.Helpers
             }
 
             if (selectedVersion == null)
-                return;
+                return InstallOutcome.NoCompatibleVersion;
 
             if (kind == ModrinthProjectKind.Mod)
                 await InstallRequiredDependenciesAsync(selectedVersion.Value, installed);
 
-            await InstallVersionElementAsync(kind, selectedVersion.Value, displayName, icon);
+            var installedOk = await InstallVersionElementAsync(kind, selectedVersion.Value, displayName, icon);
+            return installedOk ? InstallOutcome.Installed : InstallOutcome.Failed;
         }
 
         public static async Task InstallVersionAsync(ModrinthProjectKind kind, string versionId, string? displayName = null, ImageSource? icon = null)
@@ -319,23 +350,26 @@ namespace Yorii_Launcher.Helpers
             }
         }
 
-        private static async Task InstallVersionElementAsync(ModrinthProjectKind kind, JsonElement version, string? displayName = null, ImageSource? icon = null)
+        private static async Task<bool> InstallVersionElementAsync(ModrinthProjectKind kind, JsonElement version, string? displayName = null, ImageSource? icon = null, string? replacePath = null)
         {
             if (!TrySelectFile(kind, version, out var file))
-                return;
+                return false;
 
             var downloadUrl = file.GetProperty("url").GetString();
             var fileName = file.GetProperty("filename").GetString();
 
             if (string.IsNullOrWhiteSpace(downloadUrl) || string.IsNullOrWhiteSpace(fileName))
-                return;
+                return false;
 
             var folder = GetInstallFolder(kind);
             Directory.CreateDirectory(folder);
 
             var destination = Path.Combine(folder, fileName);
-            if (File.Exists(destination))
-                return;
+            var keepDisabled = replacePath?.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase) == true;
+            var finalDestination = keepDisabled ? destination + ".disabled" : destination;
+
+            if (replacePath == null && File.Exists(destination))
+                return true;
 
             var downloadKind = kind switch
             {
@@ -396,21 +430,43 @@ namespace Yorii_Launcher.Helpers
                     await fileStream.FlushAsync(item.Token).ConfigureAwait(false);
                     await fileStream.DisposeAsync().ConfigureAwait(false);
 
+                    var expectedSha1 = file.TryGetProperty("hashes", out var hashes) &&
+                                       hashes.TryGetProperty("sha1", out var sha1Prop)
+                        ? sha1Prop.GetString()
+                        : null;
+
+                    if (!string.IsNullOrWhiteSpace(expectedSha1))
+                    {
+                        var actualSha1 = await ModHelper.ComputeSha1Async(tempPath).ConfigureAwait(false);
+                        if (!string.Equals(actualSha1, expectedSha1, StringComparison.OrdinalIgnoreCase))
+                        {
+                            TryDelete(tempPath);
+                            item.Fail("Downloaded file failed integrity check");
+                            Logger.Error($"Mod install hash mismatch ({label}): expected {expectedSha1}, got {actualSha1}");
+                            return false;
+                        }
+                    }
+
                     // a concurrent install of the same file won while we downloaded
-                    if (File.Exists(destination))
+                    if (replacePath == null && File.Exists(finalDestination))
                     {
                         TryDelete(tempPath);
                         item.SetByteProgress(progressedBytes, totalBytes);
                         item.Complete();
-                        return;
+                        return true;
                     }
 
-                    File.Move(tempPath, destination);
+                    if (replacePath != null &&
+                        File.Exists(replacePath) &&
+                        !string.Equals(replacePath, finalDestination, StringComparison.OrdinalIgnoreCase))
+                        TryDelete(replacePath);
+
+                    File.Move(tempPath, finalDestination, true);
                     sw.Stop();
-                    Logger.Info($"Mod install done ({label}): {progressedBytes} bytes in {sw.Elapsed.TotalSeconds:F1}s -> {destination}");
+                    Logger.Info($"Mod install done ({label}): {progressedBytes} bytes in {sw.Elapsed.TotalSeconds:F1}s -> {finalDestination}");
                     item.SetByteProgress(progressedBytes, totalBytes);
                     item.Complete();
-                    return;
+                    return true;
                 }
                 catch (OperationCanceledException)
                 {
@@ -433,6 +489,170 @@ namespace Yorii_Launcher.Helpers
                     throw;
                 }
             }
+        }
+
+        public static async Task<string> DescribeIncompatibilityAsync(ModrinthProjectKind kind, string slug, string displayName)
+        {
+            var mcVersion = SettingsManager.Current.GetCleanSelectedVersion();
+            var loader = GetLoader(kind);
+
+            var json = await GetCachedStringAsync($"https://api.modrinth.com/v2/project/{slug}/version");
+            using var doc = JsonDocument.Parse(json);
+
+            var anyUsable = false;
+            var loaderGameVersions = new List<string>();
+            var mcLoaders = new List<string>();
+
+            foreach (var version in doc.RootElement.EnumerateArray())
+            {
+                if (!TrySelectFile(kind, version, out _))
+                    continue;
+
+                anyUsable = true;
+
+                var loaders = version.TryGetProperty("loaders", out var loadersProp) && loadersProp.ValueKind == JsonValueKind.Array
+                    ? loadersProp.EnumerateArray().Select(l => l.GetString() ?? "").ToList()
+                    : [];
+
+                var gameVersions = version.TryGetProperty("game_versions", out var gameVersionsProp) && gameVersionsProp.ValueKind == JsonValueKind.Array
+                    ? gameVersionsProp.EnumerateArray().Select(g => g.GetString() ?? "").ToList()
+                    : [];
+
+                var loaderOk = string.IsNullOrWhiteSpace(loader) ||
+                               loaders.Any(l => string.Equals(l, loader, StringComparison.OrdinalIgnoreCase));
+                var mcOk = gameVersions.Any(g => string.Equals(g, mcVersion, StringComparison.Ordinal));
+
+                if (loaderOk && !mcOk)
+                {
+                    foreach (var gameVersion in gameVersions)
+                    {
+                        if (!string.IsNullOrWhiteSpace(gameVersion) && !loaderGameVersions.Contains(gameVersion))
+                            loaderGameVersions.Add(gameVersion);
+                    }
+                }
+
+                if (mcOk && !loaderOk)
+                {
+                    foreach (var versionLoader in loaders)
+                    {
+                        if (!string.IsNullOrWhiteSpace(versionLoader) && !mcLoaders.Contains(versionLoader))
+                            mcLoaders.Add(versionLoader);
+                    }
+                }
+            }
+
+            if (!anyUsable)
+                return $"'{displayName}' has no downloadable versions on Modrinth.";
+
+            if (loaderGameVersions.Count == 0 && mcLoaders.Count > 0 && !string.IsNullOrWhiteSpace(loader))
+                return $"'{displayName}' has no version for Minecraft {mcVersion} with {Capitalize(loader)}. Version(s) for Minecraft {mcVersion}: {string.Join(", ", mcLoaders.Select(Capitalize))}.";
+
+            if (loaderGameVersions.Count > 0)
+            {
+                var loaderText = string.IsNullOrWhiteSpace(loader) ? "" : $" ({Capitalize(loader)})";
+                return $"'{displayName}' has no version for Minecraft {mcVersion}{loaderText}. Versions for your loader support Minecraft: {string.Join(", ", loaderGameVersions.Take(5))}.";
+            }
+
+            return $"'{displayName}' has no version that supports Minecraft {mcVersion}.";
+        }
+
+        public static async Task CheckForModUpdatesAsync(IReadOnlyList<ModItem> mods)
+        {
+            var targets = mods.Where(m => !string.IsNullOrWhiteSpace(m.Sha1) && !IsLauncherManagedMod(m)).ToList();
+            if (targets.Count == 0)
+                return;
+
+            var loader = GetActiveModLoader();
+            var mcVersion = SettingsManager.Current.GetCleanSelectedVersion();
+
+            const int chunkSize = 100;
+            for (var start = 0; start < targets.Count; start += chunkSize)
+            {
+                var chunk = targets.Skip(start).Take(chunkSize).ToList();
+                var hashes = chunk.Select(m => m.Sha1!).ToList();
+
+                var currentPayload = JsonSerializer.Serialize(
+                    new ModrinthHashListPayload(hashes, "sha1"),
+                    LauncherJsonContext.Default.ModrinthHashListPayload);
+                var current = await PostVersionMapAsync("https://api.modrinth.com/v2/version_files", currentPayload);
+
+                var latestPayload = JsonSerializer.Serialize(
+                    new ModrinthLatestFromHashesPayload(hashes, "sha1", [loader], [mcVersion], ["release"]),
+                    LauncherJsonContext.Default.ModrinthLatestFromHashesPayload);
+                var latest = await PostVersionMapAsync("https://api.modrinth.com/v2/version_files/update", latestPayload);
+
+                foreach (var mod in chunk)
+                {
+                    if (!current.TryGetValue(mod.Sha1!, out var currentVersion))
+                        continue;
+
+                    mod.ProjectId = currentVersion.TryGetProperty("project_id", out var projectProp) ? projectProp.GetString() : null;
+                    mod.VersionId = currentVersion.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+
+                    var currentId = mod.VersionId;
+                    if (latest.TryGetValue(mod.Sha1!, out var latestVersion) &&
+                        latestVersion.TryGetProperty("id", out var latestIdProp) &&
+                        latestIdProp.GetString() is { } latestId &&
+                        !string.Equals(latestId, currentId, StringComparison.Ordinal))
+                    {
+                        mod.LatestVersionId = latestId;
+                        mod.LatestVersion = latestVersion.TryGetProperty("version_number", out var numberProp)
+                            ? numberProp.GetString()
+                            : latestId;
+                        mod.HasUpdate = true;
+                    }
+                    else
+                    {
+                        mod.LatestVersionId = null;
+                        mod.LatestVersion = null;
+                        mod.HasUpdate = false;
+                    }
+                }
+            }
+        }
+
+        public static async Task<bool> UpdateInstalledModAsync(ModItem mod)
+        {
+            if (string.IsNullOrWhiteSpace(mod.LatestVersionId) || string.IsNullOrWhiteSpace(mod.FilePath))
+                return false;
+
+            var json = await GetCachedStringAsync($"https://api.modrinth.com/v2/version/{mod.LatestVersionId}");
+            using var doc = JsonDocument.Parse(json);
+
+            await InstallRequiredDependenciesAsync(doc.RootElement, []);
+
+            return await InstallVersionElementAsync(ModrinthProjectKind.Mod, doc.RootElement, mod.Name, mod.Icon, mod.FilePath);
+        }
+
+        private static bool IsLauncherManagedMod(ModItem mod)
+        {
+            if (string.Equals(mod.ModId, "yoriskinsloader", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            var fileName = Path.GetFileName(mod.FilePath ?? "");
+            return fileName.Contains("yoriiSkinsLoader", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string Capitalize(string value) =>
+            string.IsNullOrWhiteSpace(value) ? value : char.ToUpperInvariant(value[0]) + value[1..];
+
+        private static async Task<Dictionary<string, JsonElement>> PostVersionMapAsync(string url, string contentJson)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, url);
+            request.Headers.UserAgent.ParseAdd("YoriiLauncher/1.0");
+            request.Content = new StringContent(contentJson, Encoding.UTF8, "application/json");
+
+            using var response = await HttpService.Client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+
+            var json = await response.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+
+            var map = new Dictionary<string, JsonElement>();
+            foreach (var prop in doc.RootElement.EnumerateObject())
+                map[prop.Name] = prop.Value.Clone();
+
+            return map;
         }
 
         private static void TryDelete(string path)

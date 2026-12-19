@@ -281,6 +281,31 @@
                                 HorizontalTextAlignment="Center" />
                         </StackPanel>
                     </toolkit:SettingsCard>
+                    <toolkit:SettingsExpander Header="Custom Game Launch Arguments">
+                        <toolkit:SettingsExpander.HeaderIcon>
+                            <FontIcon Glyph="&#xE756;" />
+                        </toolkit:SettingsExpander.HeaderIcon>
+                        <ToggleSwitch
+                            x:Name="launchArgumentsToggle"
+                            OffContent=""
+                            OnContent=""
+                            Toggled="LaunchArgumentsToggle_Toggled" />
+                        <toolkit:SettingsExpander.Items>
+                            <toolkit:SettingsCard Description="Choose a preset (preset 1 for systems with less than or 8 GB RAM and preset 2 for more than 8 GB)" Header="Preset">
+
+                                <ComboBox
+                                    x:Name="launchArgumentsPreset"
+                                    MinWidth="160"
+                                    SelectionChanged="LaunchArgumentsPreset_SelectionChanged"
+                                    Style="{StaticResource AcrylicComboBoxStyle}">
+                                    <ComboBoxItem Content="Preset 1" Tag="Preset1" />
+                                    <ComboBoxItem Content="Preset 2" Tag="Preset2" />
+                                    <ComboBoxItem Content="Custom" Tag="Custom" />
+                                </ComboBox>
+                            </toolkit:SettingsCard>
+                        </toolkit:SettingsExpander.Items>
+
+                    </toolkit:SettingsExpander>
                     <toolkit:SettingsCard Description="Choose the game window resolution" Header="Game Resolution">
                         <toolkit:SettingsCard.HeaderIcon>
                             <FontIcon Glyph="&#xE7F4;" />
@@ -327,7 +352,7 @@
                                 VerticalAlignment="Center"
                                 FontSize="12"
                                 Opacity="0.7"
-                                Text="v0.7.0" />
+                                Text="v1.0.0" />
                             <Button
                                 x:Name="checkUpdateButton"
                                 Click="CheckUpdateButton_Click"

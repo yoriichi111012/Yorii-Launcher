@@ -24,6 +24,8 @@ namespace Yorii_Launcher.Helpers
     [JsonSerializable(typeof(HeartbeatPayload))]
     [JsonSerializable(typeof(SkinIndexSnapshot))]
     [JsonSerializable(typeof(CslProfilePayload))]
+    [JsonSerializable(typeof(ModrinthHashListPayload))]
+    [JsonSerializable(typeof(ModrinthLatestFromHashesPayload))]
     internal sealed partial class LauncherJsonContext : JsonSerializerContext
     {
     }

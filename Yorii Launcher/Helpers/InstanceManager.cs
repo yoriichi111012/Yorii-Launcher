@@ -66,7 +66,11 @@ namespace Yorii_Launcher.Helpers
 
         public static string? GetSelectedInstanceVersion()
         {
-            return GetSelectedInstance()?.MinecraftVersion;
+            var selectedId = GetSelectedInstanceId();
+            if (string.IsNullOrWhiteSpace(selectedId))
+                return null;
+
+            return LoadMetadata(Path.Combine(InstancesRoot, selectedId))?.MinecraftVersion;
         }
 
         public static void SetSelectedInstanceVersion(string version)
@@ -188,6 +192,14 @@ namespace Yorii_Launcher.Helpers
             Directory.CreateDirectory(Path.Combine(minecraftPath, "config"));
             Directory.CreateDirectory(Path.Combine(minecraftPath, "saves"));
 
+            var previousInstance = LoadInstances().FirstOrDefault();
+            var historySource = previousInstance != null
+                ? Path.Combine(previousInstance.MinecraftPath, "command_history.txt")
+                : Path.Combine(GetBaseMinecraftPath(), "command_history.txt");
+
+            if (File.Exists(historySource))
+                File.Copy(historySource, Path.Combine(minecraftPath, "command_history.txt"), true);
+
             string? iconFileName = null;
 
             // copy icon if we got one
@@ -285,24 +297,33 @@ namespace Yorii_Launcher.Helpers
                 if (!SettingsManager.Current.InstancesEnabled)
                 {
                     string activePath = SettingsManager.Current.GetActiveMinecraftPath();
+                    bool disabled = false;
                     if (!string.IsNullOrEmpty(activePath))
-                        InstallYoriiSkinsLoader(activePath, SettingsManager.Current.SelectedVersion);
+                        disabled = InstallYoriiSkinsLoader(activePath, SettingsManager.Current.SelectedVersion);
+
+                    if (disabled)
+                        NotifySkinsLoaderDisabled();
 
                     SkinsLoaderUpdateService.RefreshInBackground();
                     return;
                 }
 
+                bool disabledAny = false;
                 foreach (var instance in LoadInstances())
                 {
                     try
                     {
-                        InstallYoriiSkinsLoader(instance.MinecraftPath, instance.MinecraftVersion);
+                        if (InstallYoriiSkinsLoader(instance.MinecraftPath, instance.MinecraftVersion))
+                            disabledAny = true;
                     }
                     catch (Exception ex)
                     {
                         Logger.Warn($"Failed to install yoriiSkinsLoader into instance '{instance.Name}': {ex.Message}");
                     }
                 }
+
+                if (disabledAny)
+                    NotifySkinsLoaderDisabled();
 
                 SkinsLoaderUpdateService.RefreshInBackground();
             }
@@ -318,13 +339,29 @@ namespace Yorii_Launcher.Helpers
             if (!TryGetLoaderInfo(version, out var loader, out var baseVersion))
                 return false;
 
-            return baseVersion >= GetMinLoaderVersion(loader);
+            if (baseVersion < GetMinLoaderVersion(loader))
+                return false;
+
+            return SkinsLoaderUpdateService.IsMinecraftSupported(baseVersion);
         }
 
-        private static void InstallYoriiSkinsLoader(string minecraftPath, string? versionString)
+        private static void NotifySkinsLoaderDisabled()
+        {
+            try
+            {
+                NotificationHelper.Show(
+                    "yoriiskinsloader Failed",
+                    "You will not see other people's skins with this new version of the game. Please wait for a few days until the yoriiskinsloader mod is updated to work with this version.");
+            }
+            catch
+            {
+            }
+        }
+
+        private static bool InstallYoriiSkinsLoader(string minecraftPath, string? versionString)
         {
             if (!TryGetLoaderInfo(versionString, out var loader, out var baseVersion))
-                return;
+                return false;
 
             string jarName = loader switch
             {
@@ -335,29 +372,84 @@ namespace Yorii_Launcher.Helpers
             };
 
             if (string.IsNullOrEmpty(jarName) || baseVersion < GetMinLoaderVersion(loader))
-                return;
+                return false;
+
+            string modsDir = Path.Combine(minecraftPath, "mods");
+
+            if (!SkinsLoaderUpdateService.IsMinecraftSupported(baseVersion))
+            {
+                if (!Directory.Exists(modsDir))
+                    return false;
+                return DisableYoriiSkinsJars(modsDir);
+            }
 
             string sourceJar = SkinsLoaderUpdateService.GetSourceJar();
             if (!File.Exists(sourceJar))
             {
                 Logger.Warn($"{YoriiSkinsLoaderJar} not found next to the launcher, skipping auto-install");
-                return;
+                return false;
             }
 
-            string modsDir = Path.Combine(minecraftPath, "mods");
             Directory.CreateDirectory(modsDir);
 
             string destJar = Path.Combine(modsDir, jarName);
+            string disabledJar = destJar + ".disabled";
 
-            // already up to date so skip
+            if (File.Exists(disabledJar))
+            {
+                if (File.Exists(destJar))
+                    File.Delete(disabledJar);
+                else
+                    File.Move(disabledJar, destJar);
+            }
+
             if (File.Exists(destJar) && new FileInfo(sourceJar).Length == new FileInfo(destJar).Length)
-                return;
+                return false;
 
-            // clean out old jars so only the right loader one stays
             RemoveOtherYoriiSkinsJars(modsDir, jarName);
 
             File.Copy(sourceJar, destJar, true);
             Logger.Info($"Installed {jarName} into '{minecraftPath}' ({versionString})");
+            return false;
+        }
+
+        private static bool DisableYoriiSkinsJars(string modsDir)
+        {
+            string[] names =
+            [
+                YoriiSkinsLoaderFabricJar,
+                YoriiSkinsLoaderForgeJar,
+                YoriiSkinsLoaderNeoForgeJar,
+                YoriiSkinsLoaderJar
+            ];
+
+            bool disabled = false;
+
+            foreach (var name in names)
+            {
+                string enabled = Path.Combine(modsDir, name);
+                string disabledPath = enabled + ".disabled";
+
+                try
+                {
+                    if (!File.Exists(enabled))
+                        continue;
+
+                    if (File.Exists(disabledPath))
+                        File.Delete(enabled);
+                    else
+                        File.Move(enabled, disabledPath);
+
+                    Logger.Info($"Disabled {name} in '{modsDir}' (unsupported game version)");
+                    disabled = true;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn($"Failed to disable yoriiSkinsLoader jar {enabled}: {ex.Message}");
+                }
+            }
+
+            return disabled;
         }
 
         // remove wrong loader jars from mods folder
