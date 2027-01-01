@@ -10,13 +10,13 @@
 
 <p align="center">
   <a href="https://yoriichi111012.github.io/Yorii-Launcher.app/">Website</a> ·
-  <a href="https://yoriichi111012.github.io/Yorii-Launcher.app/#/docs">Documentation</a> ·
+  <a href="https://yoriichi111012.github.io/Yorii-Launcher.app/docs">Documentation</a> ·
   <a href="https://discord.gg/sBx6KrCCCJ">Discord</a>
 </p>
 
 <div align="center">
   
-![GitHub Downloads (all assets, all releases)](https://shields.io./github/downloads/yoriichi111012/Yorii-Launcher/total?style=for-the-badge&labelColor=%23082848&color=%23082848&link=https%3A%2F%2Fgithub.com%2Fyoriichi111012%2FYorii-Launcher%2F%23installation)
+![Downloads (all assets, all releases)](https://img.badges.sh/Downloads-946-0e1117?style=for-the-badge&labelColor=00000000&color=00000000&font=Noto+Sans&fontWeight=700)
   
 </div>
 
