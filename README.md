@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://yoriichi111012.github.io/Yorii-Launcher.app/">Website</a> ·
-  <a href="https://yoriichi111012.github.io/Yorii-Launcher.app/docs">Documentation</a> ·
+  <a href="https://github.com/yoriichi111012/Yorii-Launcher/#installation">Installation</a> ·
   <a href="https://discord.gg/sBx6KrCCCJ">Discord</a>
 </p>
 
