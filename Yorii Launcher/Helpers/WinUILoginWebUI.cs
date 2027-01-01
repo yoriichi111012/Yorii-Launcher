@@ -6,7 +6,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Windows.Graphics;
 
 namespace Yorii_Launcher.Helpers;
 
@@ -73,7 +72,7 @@ internal sealed class WinUILoginWebUI : IWebUI
                 Logger.Info("[login-ui] activating");
                 window.Activate();
                 Logger.Info("[login-ui] activated, resizing + init webview");
-                window.AppWindow.Resize(new SizeInt32(520, 780));
+                WindowSizeHelper.ResizeProportional(window.AppWindow, 520, 780);
                 Initialize(web, uri, window, ex =>
                 {
                     Logger.Error($"[login-ui] webview init failed: {ex}");

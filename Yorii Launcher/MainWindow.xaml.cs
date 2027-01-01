@@ -104,7 +104,7 @@ namespace Yorii_Launcher
             };
 
             // set window size icon and title bar
-            AppWindow.Resize(new Windows.Graphics.SizeInt32(1424, 756));
+            WindowSizeHelper.ResizeProportional(AppWindow, 1424, 756);
             SetWindowIcon();
             ExtendsContentIntoTitleBar = true;
             AppWindow.TitleBar.PreferredHeightOption = Microsoft.UI.Windowing.TitleBarHeightOption.Tall;

@@ -19,7 +19,7 @@ namespace Yorii_Launcher
         {
             InitializeComponent();
 
-            AppWindow.Resize(new Windows.Graphics.SizeInt32(1176, 661));
+            WindowSizeHelper.ResizeProportional(AppWindow, 1176, 661);
             this.ExtendsContentIntoTitleBar = true;
             this.SetTitleBar(titleBar);
 

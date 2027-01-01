@@ -352,7 +352,7 @@
                                 VerticalAlignment="Center"
                                 FontSize="12"
                                 Opacity="0.7"
-                                Text="v1.0.0" />
+                                Text="v1.0.1" />
                             <Button
                                 x:Name="checkUpdateButton"
                                 Click="CheckUpdateButton_Click"
